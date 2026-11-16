@@ -1,23 +1,29 @@
-# Reso daily auto-update
+# Resocord Standard daily auto-update
 #
 # Every day: merge the latest Equicord into this repo, build the standalone
-# desktop.asar (with src/userplugins + the custom src/main/patcher.ts), and
+# desktop.asar (NO userplugins, with the custom src/main/patcher.ts), and
 # publish it as a release named "update <full commit hash>".
+#
+# This is the Standard edition. Resocord Platinum (with userplugins) lives in
+# kyorakutakeshi/update. Standard builds must never contain userplugins and
+# must always update from this repo, never from the Platinum one.
 #
 # Safety rules:
 #   - Nothing is released unless the build succeeds AND the patcher fix is
 #     present in both the source and the built patcher.js inside desktop.asar.
+#   - Nothing is released if src/userplugins has anything in it, or if the
+#     built updater points at any repo other than this one.
 #   - If Equicord's changes conflict with ours, the run fails and nothing is
 #     pushed or released (GitHub emails you about the failed run).
 #   - History is never force-pushed, so old clients can always compare their
 #     build hash against HEAD.
 #   - If there is nothing new since the last release, the run does nothing.
 
-name: Reso daily update
+name: Resocord Standard daily update
 
 on:
     schedule:
-        - cron: "17 1 * * *" # 04:17 Riyadh time
+        - cron: "37 1 * * *" # 04:37 Riyadh time (20 min after Platinum)
     workflow_dispatch:
         inputs:
             force:
@@ -29,7 +35,7 @@ permissions:
     contents: write
 
 concurrency:
-    group: reso-daily-update
+    group: resocord-standard-daily-update
     cancel-in-progress: false
 
 env:
@@ -128,29 +134,20 @@ jobs:
                       echo "release=false" >> "$GITHUB_OUTPUT"
                   fi
 
-            # Userplugins live in the PRIVATE repo kyorakutakeshi/reso-userplugins.
-            # They are checked out into src/userplugins (which is gitignored here),
-            # so their source never lands in this public repo.
-            - name: Checkout private userplugins
-              if: steps.decide.outputs.release == 'true'
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  repository: kyorakutakeshi/reso-userplugins
-                  ssh-key: ${{ secrets.USERPLUGINS_DEPLOY_KEY }}
-                  path: src/userplugins
-                  persist-credentials: false
-
-            - name: Check userplugins are present
+            # Standard edition: there must be NO userplugins in this build.
+            - name: Check there are no userplugins
               if: steps.decide.outputs.release == 'true'
               run: |
-                  rm -rf src/userplugins/.git src/userplugins/.github
-                  COUNT=$(find src/userplugins -mindepth 1 -maxdepth 1 -type d | wc -l)
-                  echo "Userplugins found: $COUNT"
-                  if [ "$COUNT" -lt 1 ]; then
-                      echo "::error::No userplugins checked out. Not releasing a build without them."
+                  if [ -d src/userplugins ] && [ -n "$(ls -A src/userplugins)" ]; then
+                      echo "::error::src/userplugins is not empty. Resocord Standard must not ship userplugins. Not releasing."
+                      ls -A src/userplugins | sed 's/^/::error::  /'
                       exit 1
                   fi
-                  git check-ignore -q src/userplugins || { echo "::error::src/userplugins is not gitignored; refusing to continue."; exit 1; }
+                  if [ -n "$(git ls-files src/userplugins)" ]; then
+                      echo "::error::Files under src/userplugins are committed to this repo. Remove them. Not releasing."
+                      exit 1
+                  fi
+                  echo "No userplugins. Good."
 
             - name: Setup PNPM
               if: steps.decide.outputs.release == 'true'
@@ -161,6 +158,10 @@ jobs:
 
             - name: Build standalone
               if: steps.decide.outputs.release == 'true'
+              env:
+                  # The in-app updater checks this repo's releases. Pin it so a
+                  # Standard build can never update to a Platinum release.
+                  EQUICORD_REMOTE: ${{ github.repository }}
               run: |
                   pnpm buildStandalone
                   test -s dist/desktop.asar
@@ -188,7 +189,12 @@ jobs:
                           console.error("::error::Built patcher.js does not contain HEAD hash " + hash);
                           process.exit(1);
                       }
-                      console.log("Built patcher.js has the fix and hash " + hash);
+                      const remote = process.env.GITHUB_REPOSITORY;
+                      if (!js.includes(remote) || js.includes("kyorakutakeshi/update")) {
+                          console.error("::error::Built updater does not point at " + remote + ". Not releasing.");
+                          process.exit(1);
+                      }
+                      console.log("Built patcher.js has the fix, hash " + hash + " and updates from " + remote);
                   '
 
             - name: Push to main
